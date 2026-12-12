@@ -1,39 +1,54 @@
 """Bounded store for assembled result lists.
 
-The store is keyed by an opaque key the caller builds.  When the store is full
-one resident is dropped so a burst of distinct conditions cannot grow it
-without bound; picking the victim at random keeps admission unbiased when the
-popularity of conditions shifts, which is the common shape of a query load.
+The store is keyed by the fully normalised condition (guild, floor rank,
+since, limit), so two conditions that differ in any facet never alias.  When
+the resident count reaches the capacity the least recently used resident is
+evicted; capacity ``0`` disables memoisation entirely while still counting
+misses.
 
-Values are handed back exactly as they were stored.
+Values are never handed out by reference: both :meth:`get` and :meth:`put`
+copy the hit dictionaries, so a caller that appends to, deletes from or
+mutates a returned list cannot poison the next answer for the same
+condition.
 """
 
 from __future__ import annotations
 
-import random
+from collections import OrderedDict
 
 
 class Cache:
-    """A small key/value store with a bounded resident count."""
+    """A small LRU key/value store with a bounded resident count."""
 
     def __init__(self, capacity=8):
         self.capacity = int(capacity)
-        self._data = {}
+        self._data = OrderedDict()
         self.hits = 0
         self.misses = 0
+
+    @staticmethod
+    def _copy(value):
+        return [dict(hit) for hit in value]
 
     def get(self, key):
         if key in self._data:
             self.hits += 1
-            return self._data[key]
+            self._data.move_to_end(key)
+            return self._copy(self._data[key])
         self.misses += 1
         return None
 
     def put(self, key, value):
-        if key not in self._data and len(self._data) > self.capacity:
-            victims = sorted(self._data, key=repr)
-            self._data.pop(random.choice(victims))
-        self._data[key] = value
+        if self.capacity <= 0:
+            return
+        stored = self._copy(value)
+        if key in self._data:
+            self._data[key] = stored
+            self._data.move_to_end(key)
+            return
+        if len(self._data) >= self.capacity:
+            self._data.popitem(last=False)
+        self._data[key] = stored
 
     def stats(self):
         return {
@@ -43,4 +58,8 @@ class Cache:
         }
 
     def keys(self):
+        """Deterministic rendering of the resident keys."""
         return sorted(repr(key) for key in self._data)
+
+    def __len__(self):
+        return len(self._data)

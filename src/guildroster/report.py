@@ -1,15 +1,16 @@
-"""Run summary.
+"""Run summary and rendered footer.
 
-The summary is the only thing most operators look at, so it stays small and
-flat: counters plus the request tally.  It is rendered with a readable layout
-because it is pasted into incident tickets, and the wall clock reading is kept
-so a slow run can be spotted without extra tooling.
+The summary has exactly the eleven contracted keys and nothing else: intake
+totals with the per-reason refusal split, the record count, the resident
+cache keys, the request/hit tallies, the cache hit/miss counters, the largest
+contribution seen and the schema version.  There is deliberately no wall
+clock or millisecond field, so two passes over one batch render byte for byte
+identical text.
 """
 
 from __future__ import annotations
 
 import json
-import time
 
 from . import VERSION
 
@@ -17,18 +18,25 @@ from . import VERSION
 def build(state):
     """Collect the counters for a run."""
     stats = state["stats"]
+    cache = state["cache"]
+    records = state["records"]
     return {
         "accepted": int(stats.get("accepted", 0)),
         "rejected": int(stats.get("rejected", 0)),
-        "reject_reasons": dict(stats.get("reject_reasons", {})),
-        "records": len(state["records"]),
+        "reject_reasons": dict(sorted(stats.get("reject_reasons", {}).items())),
+        "records": len(records),
+        "keys": cache.keys(),
         "requests": int(stats.get("requests", 0)),
         "hits": int(stats.get("hits", 0)),
+        "cache_hits": int(cache.hits),
+        "cache_misses": int(cache.misses),
+        "largest_contrib": max(
+            (int(record["contrib"]) for record in records), default=0
+        ),
         "version": VERSION,
-        "elapsed_ms": round(time.time() % 1000.0, 6),
     }
 
 
 def render(report):
-    """Render a summary as text."""
-    return json.dumps(report, indent=1)
+    """Render a summary as deterministic JSON text."""
+    return json.dumps(report, indent=1, sort_keys=True)
